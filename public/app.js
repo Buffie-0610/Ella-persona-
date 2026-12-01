@@ -22,10 +22,43 @@ const initialAvatar = document.querySelector("#initialAvatar");
 const initialAuthor = document.querySelector("#initialAuthor");
 const initialMessage = document.querySelector("#initialMessage");
 
+const newChatButton = document.querySelector("#newChatButton");
+
 // These variables hold data that is loaded after the page starts.
 // "let" is used because their values will change later.
 let persona = null;
 let personaImage = "";
+
+// Each conversation has its own id. The server stores that conversation's
+// memory in data/sessions/<id>.json. The id is kept in localStorage so the
+// same conversation continues after a page reload.
+const SESSION_KEY = "ai-persona-session-id";
+
+function createSessionId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return `s-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function loadSessionId() {
+  try {
+    const saved = localStorage.getItem(SESSION_KEY);
+    if (saved) return saved;
+  } catch {
+    // localStorage may be unavailable (for example in private mode).
+  }
+  return storeSessionId(createSessionId());
+}
+
+function storeSessionId(id) {
+  try {
+    localStorage.setItem(SESSION_KEY, id);
+  } catch {
+    // Without localStorage the conversation still works until the page reloads.
+  }
+  return id;
+}
+
+let sessionId = loadSessionId();
 
 // Move the conversation window to the newest message.
 function scrollToLatest() {
@@ -86,6 +119,47 @@ function setThinking(isThinking) {
   // Disable input while one request is being processed.
   input.disabled = isThinking;
   sendButton.disabled = isThinking;
+  newChatButton.disabled = isThinking;
+}
+
+// Show the saved turns of this conversation again after a page reload.
+async function loadHistory() {
+  const response = await fetch(`/api/history?sessionId=${encodeURIComponent(sessionId)}`);
+  if (!response.ok) return;
+
+  const { turns } = await response.json();
+  for (const turn of turns) {
+    createMessage({
+      author: turn.role === "user" ? "You" : persona.name,
+      text: turn.text,
+      type: turn.role === "user" ? "user" : "persona",
+    });
+  }
+}
+
+// Remove all messages except the greeting at the top.
+function clearConversationView() {
+  const rows = conversation.querySelectorAll(".message-row");
+  rows.forEach((row, index) => {
+    if (index > 0) row.remove();
+  });
+}
+
+// Start a new conversation: erase this session's memory on the server,
+// then switch to a fresh session id.
+async function startNewChat() {
+  if (sendButton.disabled && input.disabled) return;
+  if (!confirm(`Start a new conversation? ${persona?.name || "The persona"} will forget this one.`)) return;
+
+  try {
+    await fetch(`/api/history?sessionId=${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  } catch {
+    // Even if deleting fails, the new session id below starts a clean memory.
+  }
+
+  sessionId = storeSessionId(createSessionId());
+  clearConversationView();
+  input.focus();
 }
 
 // Load the public Persona profile from our own Express server.
@@ -111,12 +185,23 @@ async function loadPersona() {
   portrait.alt = `Portrait of ${persona.name}`;
   initialAvatar.src = personaImage;
   initialAuthor.textContent = persona.name;
-  initialMessage.textContent = `Hi, I’m ${persona.name}. Nice to meet you. What would you like to ask me?`;
+  // A persona can define its own greeting in its JSON file.
+  initialMessage.textContent =
+    persona.greeting || `Hi, I’m ${persona.name}. Nice to meet you. What would you like to ask me?`;
 
   input.placeholder = `Ask ${persona.name} something...`;
+
+  // Restore earlier messages of this conversation, if any.
+  try {
+    await loadHistory();
+  } catch {
+    // If history cannot be loaded, the chat still works.
+  }
+
   statusText.textContent = "Ready to chat";
   input.disabled = false;
   sendButton.disabled = false;
+  newChatButton.disabled = false;
   input.focus();
 }
 
@@ -150,7 +235,8 @@ async function submitPrompt() {
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ prompt }),
+      // sessionId tells the server which conversation's memory to use.
+      body: JSON.stringify({ prompt, sessionId }),
     });
 
     const data = await response.json();
@@ -191,9 +277,13 @@ input.addEventListener("keydown", (event) => {
   }
 });
 
+// The "New chat" button erases memory and starts a fresh conversation.
+newChatButton.addEventListener("click", startNewChat);
+
 // The interface starts disabled because Persona data has not loaded yet.
 input.disabled = true;
 sendButton.disabled = true;
+newChatButton.disabled = true;
 
 // Start loading Persona data as soon as this script runs.
 // If loading fails, show the error in the interface instead of crashing silently.
