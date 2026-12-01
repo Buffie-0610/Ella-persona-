@@ -26,8 +26,15 @@ export const minimalAgent = new Agent({
 // Load the Persona as structured data from JSON.
 // new URL(..., import.meta.url) creates a path relative to this JavaScript file,
 // so the code works even if the project is started from a different directory.
+//
+// PERSONA_ID in .env chooses which file in src/personas/ to use
+// (for example PERSONA_ID=002 loads 002.json). The default is Ella (001).
+const personaId = process.env.PERSONA_ID || "001";
+if (!/^[a-zA-Z0-9_-]+$/.test(personaId)) {
+  throw new Error(`Invalid PERSONA_ID: ${personaId}`);
+}
 export const persona = JSON.parse(
-  readFileSync(new URL("./personas/001.json", import.meta.url), "utf8")
+  readFileSync(new URL(`./personas/${personaId}.json`, import.meta.url), "utf8")
 );
 
 // Convert the behavior_guidance array into a bullet-list string.
